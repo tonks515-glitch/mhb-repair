@@ -825,10 +825,12 @@ async function syncFromSheets(){
       if(customs.purchases){purchases=customs.purchases;localStorage.setItem('mhb7_p',JSON.stringify(purchases));}
       if(customs.customItems){customItems=customs.customItems;localStorage.setItem('mhb7_ci',JSON.stringify(customItems));buildItemGrid(ITEMS);}
       if(customs.deletedMats){deletedMats=customs.deletedMats;localStorage.setItem('mhb7_dm',JSON.stringify(deletedMats));}
-      if(customs.reportYm){
+      if(customs.reportYm&&!localStorage.getItem('mhb7_ym')){
+        // 只在本機從未設定過時，才用 GAS 的值作為初始值
+        // 一旦本機有值（使用者手改過），以本機為準，不讓 GAS 覆蓋
         localStorage.setItem('mhb7_ym',customs.reportYm);
         const ymEl=document.getElementById('rp-ym');
-        if(ymEl&&ymEl.value!==customs.reportYm&&document.activeElement!==ymEl) ymEl.value=customs.reportYm;
+        if(ymEl&&!ymEl.value) ymEl.value=customs.reportYm;
       }
     }
     setSyncStatus('已同步 ✓','ok');
