@@ -456,7 +456,7 @@ hr{border:none;border-top:1px solid var(--bdr);margin:12px 0;}
     <div class="card-body">
       <div class="row2">
         <div class="f"><label>廠商</label><input type="text" id="rp-vendor" value="快陞"/></div>
-        <div class="f"><label>年月（如 2026, 5）</label><input type="text" id="rp-ym" oninput="localStorage.setItem('mhb7_ym',this.value);pushCustom('reportYm',this.value);"/></div>
+        <div class="f"><label>年月（如 2026, 5）</label><input type="text" id="rp-ym" onchange="localStorage.setItem('mhb7_ym',this.value);pushCustom('reportYm',this.value);"/></div>
       </div>
       <div class="row2">
         <div class="f"><label>報修日期</label><input type="text" id="rp-date" placeholder="2026.04.29"/><div class="field-hint">整批報修給廠商的日期</div></div>
@@ -828,7 +828,7 @@ async function syncFromSheets(){
       if(customs.reportYm){
         localStorage.setItem('mhb7_ym',customs.reportYm);
         const ymEl=document.getElementById('rp-ym');
-        if(ymEl&&ymEl.value!==customs.reportYm) ymEl.value=customs.reportYm;
+        if(ymEl&&ymEl.value!==customs.reportYm&&document.activeElement!==ymEl) ymEl.value=customs.reportYm;
       }
     }
     setSyncStatus('已同步 ✓','ok');
@@ -1904,7 +1904,7 @@ async function clearDone(){
   if(ok){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除 '+cnt+' 筆已完修紀錄');
-    setTimeout(syncFromSheets, 800);
+    // 不再 sync，避免 GAS 尚未刪完就把舊資料同步回來
   }else{
     setSyncStatus('部分同步失敗','err');
     toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
@@ -1942,7 +1942,7 @@ async function clearAll(){
   if(ok){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除全部 '+cnt+' 筆紀錄');
-    setTimeout(syncFromSheets, 800);
+    // 不再 sync，避免 GAS 尚未刪完就把舊資料同步回來
   }else{
     setSyncStatus('部分同步失敗','err');
     toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
