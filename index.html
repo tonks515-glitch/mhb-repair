@@ -456,7 +456,7 @@ hr{border:none;border-top:1px solid var(--bdr);margin:12px 0;}
     <div class="card-body">
       <div class="row2">
         <div class="f"><label>廠商</label><input type="text" id="rp-vendor" value="快陞"/></div>
-        <div class="f"><label>年月（如 2026, 5）</label><input type="text" id="rp-ym" onchange="localStorage.setItem('mhb7_ym',this.value);pushCustom('reportYm',this.value);"/></div>
+        <div class="f"><label>年月（如 2026, 5）</label><input type="text" id="rp-ym" oninput="localStorage.setItem('mhb7_ym',this.value);pushCustom('reportYm',this.value);"/></div>
       </div>
       <div class="row2">
         <div class="f"><label>報修日期</label><input type="text" id="rp-date" placeholder="2026.04.29"/><div class="field-hint">整批報修給廠商的日期</div></div>
@@ -784,24 +784,16 @@ async function gasPost(data){
     const text=await res.text();
     try{return JSON.parse(text);}catch(e){return {ok:true};}
   }catch(e){
-    // GAS redirect 後 CORS headers 消失會觸發 TypeError
-    // GAS 實際上已執行，視為成功
-    if(e instanceof TypeError && e.message && (e.message.includes('Failed to fetch')||e.message.includes('NetworkError')||e.message.includes('CORS')||e.message.includes('cors'))){
-      console.warn('gasPost CORS/network warning (GAS likely executed):', e.message);
-      return {ok:true};
-    }
     console.error('gasPost error:',e);
     return null;
   }
 }
 
 let _syncLock=false;
-let _syncLockTimer=null;
-// Auto-release sync lock after 15 seconds in case of network failure
+// Auto-release sync lock after 10 seconds in case of network failure
 function _setSyncLock(val){
   _syncLock=val;
-  if(_syncLockTimer){clearTimeout(_syncLockTimer);_syncLockTimer=null;}
-  if(val) _syncLockTimer=setTimeout(()=>{_syncLock=false;_syncLockTimer=null;},15000);
+  if(val) setTimeout(()=>{_syncLock=false;},10000);
 }
 async function syncFromSheets(){
   if(!GAS_URL||GAS_URL==='__GAS_URL__') return;
@@ -827,7 +819,7 @@ async function syncFromSheets(){
       if(customs.deletedMats){deletedMats=customs.deletedMats;localStorage.setItem('mhb7_dm',JSON.stringify(deletedMats));}
       if(customs.reportYm&&!localStorage.getItem('mhb7_ym')){
         // 只在本機從未設定過時，才用 GAS 的值作為初始值
-        // 一旦本機有值（使用者手改過），以本機為準，不讓 GAS 覆蓋
+        // 本機有值後以本機為準，不讓 GAS 覆蓋
         localStorage.setItem('mhb7_ym',customs.reportYm);
         const ymEl=document.getElementById('rp-ym');
         if(ymEl&&!ymEl.value) ymEl.value=customs.reportYm;
@@ -862,7 +854,8 @@ async function pushRecord(rec){
 }
 
 async function pushDeleteRecord(id){
-  return await gasPost({action:'deleteRecord',id:id});
+  // 用 JSONP GET 而非 fetch POST，避免 GAS redirect 導致 CORS 失敗
+  return await gasGet('deleteRecord',{id:id});
 }
 
 async function pushCustom(key,value){
@@ -1827,7 +1820,7 @@ function rpSelP(){document.querySelectorAll('[data-rpid]').forEach(el=>{const r=
 // ━━━━━━━━━━━━━━━━━━━━━━━━ MAT PAGE ━━━━━━━━━━━━━━━━━━━━━━━━
 function buildMatMap(){
   const map={};
-  records.forEach(r=>r.entries.forEach(e=>(e.mats||[]).forEach(m=>{
+  records.filter(r=>r.status==='done').forEach(r=>r.entries.forEach(e=>(e.mats||[]).forEach(m=>{
     if(!map[m.name])map[m.name]={name:m.name,lb:m.lb||m.name,src:m.src,tv:0,ts:0,noQty:m.noQty};
     if(!m.noQty&&m.qty){if(m.src==='vendor')map[m.name].tv+=+m.qty||0;else if(m.src==='self')map[m.name].ts+=+m.qty||0;}
   })));
@@ -1847,8 +1840,8 @@ function renderMat(){
 }
 function addPur(){purchases.push({name:'',qty:'',unit:'個'});savePur();renderMat();}
 function exportMat(){
-  const month=new Date().getMonth()+1;
-  const year=new Date().getFullYear();
+  const ym=document.getElementById('rp-ym').value.split(',').map(s=>s.trim());
+  const year=ym[0]||new Date().getFullYear(),month=ym[1]||(new Date().getMonth()+1);
   const map=buildMatMap();
   const S=XB.S,ds=XB.ds;
 
@@ -1897,7 +1890,8 @@ async function clearDone(){
   let ok=true;
   try{
     for(const id of toDelete){
-      const res=await gasPost({action:'deleteRecord',id:id});
+      // 用 JSONP GET 避免 GAS redirect CORS 問題
+      const res=await gasGet('deleteRecord',{id:id});
       if(!res||res.error){ok=false;}
     }
   }finally{
@@ -1906,7 +1900,7 @@ async function clearDone(){
   if(ok){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除 '+cnt+' 筆已完修紀錄');
-    // 不再 sync，避免 GAS 尚未刪完就把舊資料同步回來
+    setTimeout(syncFromSheets, 800);
   }else{
     setSyncStatus('部分同步失敗','err');
     toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
@@ -1916,7 +1910,6 @@ async function clearDone(){
 async function clearAll(){
   if(!records.length){toast('沒有紀錄');return;}
   if(!confirm(`確定清除全部 ${records.length} 筆紀錄？\n此操作無法還原，建議先匯出備份。`))return;
-  _setSyncLock(true); // confirm 後立刻鎖住，防止 syncFromSheets 插入
   const cnt=records.length;
   const toDelete=records.map(r=>r.id);
   records=[];
@@ -1931,11 +1924,13 @@ async function clearAll(){
     localStorage.setItem('mhb7_ym',ymEl.value);
     pushCustom('reportYm',ymEl.value);
   }
+  _setSyncLock(true); // 最先鎖住
   setSyncStatus('Sheets 同步中…','syncing');
   let ok=true;
   try{
     for(const id of toDelete){
-      const res=await gasPost({action:'deleteRecord',id:id});
+      // 用 JSONP GET 避免 GAS redirect CORS 問題
+      const res=await gasGet('deleteRecord',{id:id});
       if(!res||res.error){ok=false;}
     }
   }finally{
@@ -1944,7 +1939,7 @@ async function clearAll(){
   if(ok){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除全部 '+cnt+' 筆紀錄');
-    // 不再 sync，避免 GAS 尚未刪完就把舊資料同步回來
+    setTimeout(syncFromSheets, 800);
   }else{
     setSyncStatus('部分同步失敗','err');
     toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
@@ -2099,73 +2094,6 @@ function toast(msg){
 
 init();
 
-// ═══════════════════════════════════════════════════════════════
-// XB — Pure JS XLSX Builder (bypasses SheetJS style limitations)
-// ═══════════════════════════════════════════════════════════════
-(function(){
-const _CT=new Uint32Array(256);for(let n=0;n<256;n++){let v=n;for(let k=0;k<8;k++)v=(v&1)?(0xEDB88320^(v>>>1)):(v>>>1);_CT[n]=v;}
-function _crc(d){let c=0xFFFFFFFF;for(let i=0;i<d.length;i++)c=_CT[(c^d[i])&0xFF]^(c>>>8);return(c^0xFFFFFFFF)>>>0;}
-function _u32(n){const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,n,true);return b;}
-function _u16(n){const b=new Uint8Array(2);new DataView(b.buffer).setUint16(0,n,true);return b;}
-function _cat(a){const t=a.reduce((s,x)=>s+x.length,0),o=new Uint8Array(t);let p=0;for(const x of a){o.set(x,p);p+=x.length;}return o;}
-function _enc(s){return new TextEncoder().encode(s);}
-function _zip(files){
-  const es=[];let off=0;
-  for(const[nm,data]of files){
-    const nb=_enc(nm),db=typeof data==='string'?_enc(data):data,crc=_crc(db);
-    const loc=_cat([new Uint8Array([0x50,0x4B,0x03,0x04,0x14,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00]),_u32(crc),_u32(db.length),_u32(db.length),_u16(nb.length),_u16(0),nb,db]);
-    es.push({nb,crc,sz:db.length,off,loc});off+=loc.length;
-  }
-  const cds=[];let cdsz=0;
-  for(const e of es){
-    const cd=_cat([new Uint8Array([0x50,0x4B,0x01,0x02,0x14,0x00,0x14,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00]),_u32(e.crc),_u32(e.sz),_u32(e.sz),_u16(e.nb.length),_u16(0),_u16(0),_u16(0),_u16(0),_u32(0),_u32(e.off),e.nb]);
-    cds.push(cd);cdsz+=cd.length;
-  }
-  const eocd=_cat([new Uint8Array([0x50,0x4B,0x05,0x06,0x00,0x00,0x00,0x00]),_u16(es.length),_u16(es.length),_u32(cdsz),_u32(off),_u16(0)]);
-  return _cat([...es.map(e=>e.loc),...cds,eocd]);
-}
-const _ST='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4"><font><sz val="13"/><name val="Calibri"/></font><font><sz val="13"/><b/><name val="Calibri"/></font><font><sz val="13"/><b/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><sz val="14"/><b/><color rgb="FF1A4A78"/><name val="Calibri"/></font></fonts><fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1A4A78"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEAF0F9"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F6FC"/></patternFill></fill></fills><borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF999999"/></left><right style="thin"><color rgb="FF999999"/></right><top style="thin"><color rgb="FF999999"/></top><bottom style="thin"><color rgb="FF999999"/></bottom><diagonal/></border><border><left style="medium"><color rgb="FF1A4A78"/></left><right style="medium"><color rgb="FF1A4A78"/></right><top style="medium"><color rgb="FF1A4A78"/></top><bottom style="medium"><color rgb="FF1A4A78"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
-function _col(c){let s='';c++;while(c>0){s=String.fromCharCode(65+(c-1)%26)+s;c=Math.floor((c-1)/26);}return s;}
-function _esc(s){return String(s===null||s===undefined?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
-function _ws(rows,cols,merges){
-  let x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>';
-  cols.forEach((w,i)=>{x+='<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"/>';});
-  x+='</cols><sheetData>';
-  rows.forEach((row,ri)=>{
-    x+='<row r="'+(ri+1)+'" ht="'+(row.ht||39)+'" customHeight="1">';
-    row.cells.forEach((cell,ci)=>{
-      if(cell.skip)return;
-      const addr=_col(ci)+(ri+1);
-      const v=cell.v;
-      const isNum=typeof v==='number';
-      x+='<c r="'+addr+'" s="'+(cell.s||0)+'"'+(isNum?'':' t="str"')+'>'+( (v===null||v===undefined||v==='')? '' : '<v>'+_esc(v)+'</v>' )+'</c>';
-    });
-    x+='</row>';
-  });
-  x+='</sheetData>';
-  if(merges&&merges.length){x+='<mergeCells count="'+merges.length+'">';merges.forEach(m=>{x+='<mergeCell ref="'+_col(m.c1)+(m.r1+1)+':'+_col(m.c2)+(m.r2+1)+'"/>';});x+='</mergeCells>';}
-  x+='</worksheet>';return x;
-}
-// Multi-sheet download: sheets = [{name, rows, cols, merges}, ...]
-function _dlSheets(fn, sheets){
-  const CT_parts=sheets.map((s,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('');
-  const CT='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+CT_parts+'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>';
-  const RR='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
-  const WB_sheets=sheets.map((s,i)=>'<sheet name="'+_esc(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('');
-  const WB='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+WB_sheets+'</sheets></workbook>';
-  const WR_rels=sheets.map((s,i)=>'<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('');
-  const WR='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+WR_rels+'<Relationship Id="rId'+(sheets.length+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
-  const files=[['[Content_Types].xml',CT],['_rels/.rels',RR],['xl/workbook.xml',WB],['xl/_rels/workbook.xml.rels',WR]];
-  sheets.forEach((s,i)=>files.push(['xl/worksheets/sheet'+(i+1)+'.xml',_ws(s.rows,s.cols,s.merges)]));
-  files.push(['xl/styles.xml',_ST]);
-  const zip=_zip(files);
-  const blob=new Blob([zip],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
-  const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=fn;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-}
-function _dl(fn,sn,rows,cols,merges){_dlSheets(fn,[{name:sn,rows,cols,merges}]);}
-// Style helpers: ds(rowIndex, 'center'|'left') -> style index for data rows
-window.XB={dl:_dl,dl2:_dlSheets,S:{TI:1,HC:2,HL:3,DC:4,DL:5,AC:6,AL:7,HN:8},ds:function(ri,al){const a=ri%2!==0;return a?(al==='left'?7:6):(al==='left'?5:4);}};
-})();
 
 </script>
 </body>
