@@ -442,7 +442,7 @@ hr{border:none;border-top:1px solid var(--bdr);margin:12px 0;}
   <div class="list-meta">
     <span class="list-ttl">維修紀錄</span>
     <div style="display:flex;gap:8px;align-items:center;">
-      <button onclick="syncFromSheets()" style="background:var(--pri-lt);color:var(--pri);border:1px solid var(--pri-md);border-radius:var(--rs);padding:5px 11px;font-size:12px;font-weight:700;cursor:pointer;">↻ 同步</button>
+      <button onclick="syncFromSheets(false)" style="background:var(--pri-lt);color:var(--pri);border:1px solid var(--pri-md);border-radius:var(--rs);padding:5px 11px;font-size:12px;font-weight:700;cursor:pointer;">↻ 同步</button>
       <span class="count-pill" id="list-count">0</span>
     </div>
   </div>
@@ -791,11 +791,11 @@ async function gasPost(data){
 
 let _syncLock=false;
 // Auto-release sync lock after 10 seconds in case of network failure
-function _setSyncLock(val){
+function _setSyncLock(val,ms){
   _syncLock=val;
-  if(val) setTimeout(()=>{_syncLock=false;},10000);
+  if(val) setTimeout(()=>{_syncLock=false;},ms||10000);
 }
-async function syncFromSheets(){
+async function syncFromSheets(auto){
   if(!GAS_URL||GAS_URL==='__GAS_URL__') return;
   if(_syncLock){setSyncStatus('','');return;} // 寫入進行中，不同步避免覆蓋
   setSyncStatus('同步中…','syncing');
@@ -828,7 +828,7 @@ async function syncFromSheets(){
     setSyncStatus('已同步 ✓','ok');
     // 同步後重設篩選為「全部」，避免誤以為資料不見
     const stEl=document.getElementById('s-st');
-    if(stEl) stEl.value='';
+    if(stEl&&auto!==true) stEl.value='';
     renderAll();
     setTimeout(()=>setSyncStatus('',''),3000);
   }catch(e){
@@ -851,6 +851,39 @@ async function pushRecord(rec){
   }catch(e){console.error('pushRecord error:',e);}
   finally{_setSyncLock(false);}
   return false;
+}
+
+// 寫入前確認該筆紀錄在試算表仍存在（避免把別台裝置已刪除的紀錄寫回去）
+async function recordStillExists(id){
+  const recs=await gasGet('getAll');
+  if(!Array.isArray(recs)) return true; // 連線失敗時維持原行為
+  if(recs.some(x=>String(x.id)===String(id))) return true;
+  records=recs;
+  localStorage.setItem('mhb7_r',JSON.stringify(records));
+  renderAll();
+  return false;
+}
+
+// 批次刪除：每 30 筆一次請求；GAS 尚未更新時自動退回逐筆刪除
+async function deleteRecordsBatch(ids){
+  let ok=true;
+  for(let i=0;i<ids.length;i+=30){
+    const chunk=ids.slice(i,i+30);
+    const res=await gasGet('deleteRecords',{ids:chunk.join(',')});
+    if(res&&res.ok) continue;
+    for(const id of chunk){
+      const r=await gasGet('deleteRecord',{id:id});
+      if(!r||r.error) ok=false;
+    }
+  }
+  return ok;
+}
+// 刪除後向試算表確認：回傳仍存在的筆數；無法連線回傳 null
+async function countRemaining(ids){
+  const recs=await gasGet('getAll');
+  if(!Array.isArray(recs)) return null;
+  const set=new Set(ids.map(String));
+  return recs.filter(r=>set.has(String(r.id))).length;
 }
 
 async function pushDeleteRecord(id){
@@ -966,6 +999,18 @@ function init(){
   renderAll();
   // 立刻從 Sheets 同步，不延遲，確保資料最新
   syncFromSheets();
+  // 自動同步：切回前景、網路恢復、每 60 秒（有視窗開啟時才同步，避免干擾編輯）
+  const _autoSync=()=>{
+    if(document.visibilityState!=='visible')return;
+    if(document.querySelector('.overlay.open'))return; // 編輯視窗開啟中不同步
+    const lst=document.getElementById('pg-list');
+    if(!lst||!lst.classList.contains('on'))return; // 只在「紀錄」頁自動同步，避免打斷報表／耗材／登記頁的操作
+    syncFromSheets(true);
+  };
+  document.addEventListener('visibilitychange',_autoSync);
+  window.addEventListener('online',_autoSync);
+  window.addEventListener('pageshow',_autoSync);
+  setInterval(_autoSync,60000);
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━ ITEM GRID ━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1225,13 +1270,26 @@ function renderList(){
 }
 async function delRec(id){
   if(!confirm('確定刪除？'))return;
+  _setSyncLock(true); // 先鎖住，防止同步在刪除過程中把資料蓋回來
   records=records.filter(r=>r.id!==id);
   save();renderAll();toast('刪除中…');
   setSyncStatus('刪除同步中…','syncing');
-  await pushDeleteRecord(id);
-  setSyncStatus('已同步 ✓','ok');
-  toast('✅ 已刪除');
-  setTimeout(()=>setSyncStatus('',''),3000);
+  let ok=false;
+  try{
+    const res=await pushDeleteRecord(id);
+    ok=!!(res&&!res.error);
+  }finally{
+    _setSyncLock(false);
+  }
+  if(ok){
+    setSyncStatus('已同步 ✓','ok');
+    toast('✅ 已刪除');
+    setTimeout(syncFromSheets,800);
+  }else{
+    setSyncStatus('同步失敗','err');
+    toast('⚠️ 本機已刪除，但試算表同步失敗，請再按同步');
+  }
+  setTimeout(()=>setSyncStatus('',''),4000);
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━ STATUS MODAL ━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1536,6 +1594,11 @@ async function saveFix(){
   r.status=sts.every(s=>s==='done')?'done':sts.some(s=>s==='inprog')?'inprog':sts.some(s=>s==='deferred')?'deferred':'pending';
   save();renderAll();closeModal();
   setSyncStatus('儲存中…','syncing');
+  if(!(await recordStillExists(fixId))){
+    setSyncStatus('','');
+    toast('⚠️ 這筆紀錄已被刪除，未寫入，已重新整理');
+    return;
+  }
   await pushRecord(records.find(r=>r.id===fixId));
   setSyncStatus('已同步 ✓','ok');
   toast('✅ 維修狀況已更新');
@@ -1882,29 +1945,26 @@ async function clearDone(){
   const cnt=records.filter(r=>r.status==='done').length;
   if(!cnt){toast('沒有已完修的紀錄');return;}
   if(!confirm(`確定清除 ${cnt} 筆已完修的紀錄？\n建議先匯出備份。`))return;
-  _setSyncLock(true); // 最先鎖住，防止 syncFromSheets 在刪除過程中覆蓋回來
+  _setSyncLock(true,60000); // 最先鎖住，防止同步在刪除過程中覆蓋回來
   const toDelete=records.filter(r=>r.status==='done').map(r=>r.id);
   records=records.filter(r=>r.status!=='done');
   save();renderAll();
   setSyncStatus('Sheets 同步中…','syncing');
-  let ok=true;
+  let ok=false,remain=null;
   try{
-    for(const id of toDelete){
-      // 用 JSONP GET 避免 GAS redirect CORS 問題
-      const res=await gasGet('deleteRecord',{id:id});
-      if(!res||res.error){ok=false;}
-    }
+    ok=await deleteRecordsBatch(toDelete);
+    remain=await countRemaining(toDelete);
   }finally{
     _setSyncLock(false);
   }
-  if(ok){
+  if(ok&&remain===0){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除 '+cnt+' 筆已完修紀錄');
-    setTimeout(syncFromSheets, 800);
   }else{
-    setSyncStatus('部分同步失敗','err');
-    toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
+    setSyncStatus('同步失敗','err');
+    toast('⚠️ 試算表'+(remain===null?'無法確認':'仍有 '+remain+' 筆未刪除')+'，請告訴 Claude 處理');
   }
+  setTimeout(syncFromSheets,800); // 以試算表實際內容為準
   setTimeout(()=>setSyncStatus('',''),4000);
 }
 async function clearAll(){
@@ -1924,26 +1984,23 @@ async function clearAll(){
     localStorage.setItem('mhb7_ym',ymEl.value);
     pushCustom('reportYm',ymEl.value);
   }
-  _setSyncLock(true); // 最先鎖住
+  _setSyncLock(true,60000); // 最先鎖住
   setSyncStatus('Sheets 同步中…','syncing');
-  let ok=true;
+  let ok=false,remain=null;
   try{
-    for(const id of toDelete){
-      // 用 JSONP GET 避免 GAS redirect CORS 問題
-      const res=await gasGet('deleteRecord',{id:id});
-      if(!res||res.error){ok=false;}
-    }
+    ok=await deleteRecordsBatch(toDelete);
+    remain=await countRemaining(toDelete);
   }finally{
     _setSyncLock(false);
   }
-  if(ok){
+  if(ok&&remain===0){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已清除全部 '+cnt+' 筆紀錄');
-    setTimeout(syncFromSheets, 800);
   }else{
-    setSyncStatus('部分同步失敗','err');
-    toast('⚠️ 本機已清除，但部分 Sheets 同步失敗，請再按同步');
+    setSyncStatus('同步失敗','err');
+    toast('⚠️ 試算表'+(remain===null?'無法確認':'仍有 '+remain+' 筆未刪除')+'，請告訴 Claude 處理');
   }
+  setTimeout(syncFromSheets,800); // 以試算表實際內容為準
   setTimeout(()=>setSyncStatus('',''),4000);
 }
 
@@ -2069,6 +2126,11 @@ async function saveEdit(){
   if(editEntries.length) r.entries = JSON.parse(JSON.stringify(editEntries));
   save(); renderAll(); closeEditModal();
   setSyncStatus('儲存中…','syncing');
+  if(!(await recordStillExists(id))){
+    setSyncStatus('','');
+    toast('⚠️ 這筆紀錄已被刪除，未寫入，已重新整理');
+    return;
+  }
   await pushRecord(records.find(r=>r.id===id));
   setSyncStatus('已同步 ✓','ok');
   toast('✅ 報修資料已更新');
