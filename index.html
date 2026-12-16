@@ -1284,7 +1284,7 @@ async function delRec(id){
   if(ok){
     setSyncStatus('已同步 ✓','ok');
     toast('✅ 已刪除');
-    setTimeout(syncFromSheets,800);
+    setTimeout(()=>syncFromSheets(true),800);
   }else{
     setSyncStatus('同步失敗','err');
     toast('⚠️ 本機已刪除，但試算表同步失敗，請再按同步');
@@ -1964,7 +1964,7 @@ async function clearDone(){
     setSyncStatus('同步失敗','err');
     toast('⚠️ 試算表'+(remain===null?'無法確認':'仍有 '+remain+' 筆未刪除')+'，請告訴 Claude 處理');
   }
-  setTimeout(syncFromSheets,800); // 以試算表實際內容為準
+  setTimeout(()=>syncFromSheets(true),800); // 以試算表實際內容為準
   setTimeout(()=>setSyncStatus('',''),4000);
 }
 async function clearAll(){
@@ -2000,7 +2000,7 @@ async function clearAll(){
     setSyncStatus('同步失敗','err');
     toast('⚠️ 試算表'+(remain===null?'無法確認':'仍有 '+remain+' 筆未刪除')+'，請告訴 Claude 處理');
   }
-  setTimeout(syncFromSheets,800); // 以試算表實際內容為準
+  setTimeout(()=>syncFromSheets(true),800); // 以試算表實際內容為準
   setTimeout(()=>setSyncStatus('',''),4000);
 }
 
